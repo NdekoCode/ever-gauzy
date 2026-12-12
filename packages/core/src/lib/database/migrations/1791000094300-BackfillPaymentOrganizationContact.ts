@@ -12,7 +12,13 @@ const POSTGRES_STATEMENT = `
 		AND p."tenantId" = i."tenantId"
 		AND p."organizationId" = i."organizationId"
 		AND p."organizationContactId" IS NULL
-		AND i."toContactId" IS NOT NULL`;
+		AND i."toContactId" IS NOT NULL
+		AND EXISTS (
+			SELECT 1 FROM "organization_contact" AS c
+			WHERE c."id" = i."toContactId"
+				AND c."tenantId" = p."tenantId"
+				AND c."organizationId" = p."organizationId"
+		)`;
 
 const MYSQL_STATEMENT = `
 	UPDATE \`payment\` AS p
@@ -22,7 +28,13 @@ const MYSQL_STATEMENT = `
 		AND p.\`organizationId\` = i.\`organizationId\`
 	SET p.\`organizationContactId\` = i.\`toContactId\`
 	WHERE p.\`organizationContactId\` IS NULL
-		AND i.\`toContactId\` IS NOT NULL`;
+		AND i.\`toContactId\` IS NOT NULL
+		AND EXISTS (
+			SELECT 1 FROM \`organization_contact\` AS c
+			WHERE c.\`id\` = i.\`toContactId\`
+				AND c.\`tenantId\` = p.\`tenantId\`
+				AND c.\`organizationId\` = p.\`organizationId\`
+		)`;
 
 const SQLITE_STATEMENT = `
 	UPDATE "payment"
@@ -39,6 +51,12 @@ const SQLITE_STATEMENT = `
 				AND i."tenantId" = "payment"."tenantId"
 				AND i."organizationId" = "payment"."organizationId"
 				AND i."toContactId" IS NOT NULL
+				AND EXISTS (
+					SELECT 1 FROM "organization_contact" AS c
+					WHERE c."id" = i."toContactId"
+						AND c."tenantId" = "payment"."tenantId"
+						AND c."organizationId" = "payment"."organizationId"
+				)
 		)`;
 
 const STATEMENTS: Record<Dialect, string> = {
@@ -52,8 +70,10 @@ const STATEMENTS: Record<Dialect, string> = {
  * record-payment dialog dropped it until the payment form was fixed, so older payments are left out of the contact
  * charts, which read payments by their own contact.
  *
- * Only a payment without a contact is written, and only from an invoice of the same tenant and organization (a
- * contact belongs to one organization), so running it again changes nothing. `down` changes nothing: a copied contact cannot be told from one the payment was recorded with.
+ * Only a payment without a contact is written, only from an invoice of the same tenant and organization, and only
+ * a contact of that organization is copied: an invoice can name a contact of another organization of its tenant,
+ * and such a contact is left where it is. Running it again changes nothing. `down` changes nothing: a copied
+ * contact cannot be told from one the payment was recorded with.
  */
 export class BackfillPaymentOrganizationContact1791000094300 implements MigrationInterface {
 	name = 'BackfillPaymentOrganizationContact1791000094300';
@@ -66,8 +86,13 @@ export class BackfillPaymentOrganizationContact1791000094300 implements Migratio
 			'organizationId',
 			'organizationContactId'
 		]);
-		const hasInvoiceColumns = await hasColumns(queryRunner, 'invoice', ['tenantId', 'organizationId', 'toContactId']);
-		if (!hasPaymentColumns || !hasInvoiceColumns) {
+		const hasInvoiceColumns = await hasColumns(queryRunner, 'invoice', [
+			'tenantId',
+			'organizationId',
+			'toContactId'
+		]);
+		const hasContactColumns = await hasColumns(queryRunner, 'organization_contact', ['tenantId', 'organizationId']);
+		if (!hasPaymentColumns || !hasInvoiceColumns || !hasContactColumns) {
 			return;
 		}
 		await queryRunner.query(STATEMENTS[dialectOf(queryRunner)]);
