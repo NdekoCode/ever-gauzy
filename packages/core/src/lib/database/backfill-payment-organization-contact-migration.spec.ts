@@ -4,6 +4,8 @@ import { BackfillPaymentOrganizationContact1791000094300 } from './migrations/17
 
 const TENANT = randomUUID();
 const OTHER_TENANT = randomUUID();
+const ORGANIZATION = randomUUID();
+const OTHER_ORGANIZATION = randomUUID();
 const CONTACT = randomUUID();
 const OTHER_CONTACT = randomUUID();
 
@@ -30,6 +32,8 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			expect(runner.query).toHaveBeenCalledTimes(1);
 			expect(sql).toContain('UPDATE "payment" AS p');
 			expect(sql).toContain('FROM "invoice" AS i');
+			expect(sql).toContain('p."tenantId" = i."tenantId"');
+			expect(sql).toContain('p."organizationId" = i."organizationId"');
 			expect(sql).toContain('p."organizationContactId" IS NULL');
 		});
 
@@ -40,6 +44,8 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			const sql = String(runner.query.mock.calls[0][0]);
 			expect(runner.query).toHaveBeenCalledTimes(1);
 			expect(sql).toContain('INNER JOIN `invoice` AS i');
+			expect(sql).toContain('p.`tenantId` = i.`tenantId`');
+			expect(sql).toContain('p.`organizationId` = i.`organizationId`');
 			expect(sql).toContain('p.`organizationContactId` IS NULL');
 		});
 
@@ -47,7 +53,10 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			const runner = recordingRunner(type);
 			await new BackfillPaymentOrganizationContact1791000094300().up(runner as never);
 
-			expect(String(runner.query.mock.calls[0][0])).toContain('SELECT i."toContactId" FROM "invoice" AS i');
+			const sql = String(runner.query.mock.calls[0][0]);
+			expect(sql).toContain('SELECT i."toContactId" FROM "invoice" AS i');
+			// The value that is copied and the rows that are picked both read the payment's own organization.
+			expect(sql.split('i."organizationId" = "payment"."organizationId"')).toHaveLength(3);
 		});
 
 		it('refuses a database it does not know', async () => {
@@ -73,17 +82,27 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 		let dataSource: DataSource;
 		let queryRunner: QueryRunner;
 
-		const insertInvoice = (id: string, tenantId: string, toContactId: string | null) =>
-			queryRunner.query('INSERT INTO "invoice" ("id", "tenantId", "toContactId") VALUES (?, ?, ?)', [
-				id,
-				tenantId,
-				toContactId
-			]);
-
-		const insertPayment = (id: string, tenantId: string, invoiceId: string | null, contactId: string | null) =>
+		const insertInvoice = (
+			id: string,
+			tenantId: string,
+			toContactId: string | null,
+			organizationId: string | null = ORGANIZATION
+		) =>
 			queryRunner.query(
-				'INSERT INTO "payment" ("id", "tenantId", "invoiceId", "organizationContactId") VALUES (?, ?, ?, ?)',
-				[id, tenantId, invoiceId, contactId]
+				'INSERT INTO "invoice" ("id", "tenantId", "organizationId", "toContactId") VALUES (?, ?, ?, ?)',
+				[id, tenantId, organizationId, toContactId]
+			);
+
+		const insertPayment = (
+			id: string,
+			tenantId: string,
+			invoiceId: string | null,
+			contactId: string | null,
+			organizationId: string | null = ORGANIZATION
+		) =>
+			queryRunner.query(
+				'INSERT INTO "payment" ("id", "tenantId", "organizationId", "invoiceId", "organizationContactId") VALUES (?, ?, ?, ?, ?)',
+				[id, tenantId, organizationId, invoiceId, contactId]
 			);
 
 		const contactOf = async (id: string): Promise<string | null> => {
@@ -99,10 +118,10 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			await dataSource.initialize();
 			queryRunner = dataSource.createQueryRunner();
 			await queryRunner.query(
-				'CREATE TABLE "invoice" ("id" varchar PRIMARY KEY, "tenantId" varchar, "toContactId" varchar)'
+				'CREATE TABLE "invoice" ("id" varchar PRIMARY KEY, "tenantId" varchar, "organizationId" varchar, "toContactId" varchar)'
 			);
 			await queryRunner.query(
-				'CREATE TABLE "payment" ("id" varchar PRIMARY KEY, "tenantId" varchar, "invoiceId" varchar, "organizationContactId" varchar)'
+				'CREATE TABLE "payment" ("id" varchar PRIMARY KEY, "tenantId" varchar, "organizationId" varchar, "invoiceId" varchar, "organizationContactId" varchar)'
 			);
 		});
 
@@ -121,6 +140,10 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			await insertPayment('no-invoice', TENANT, null, null);
 			await insertPayment('invoice-of-another-tenant', TENANT, 'invoice-of-another-tenant', null);
 			await insertPayment('invoice-missing', TENANT, 'invoice-that-is-gone', null);
+			await insertInvoice('invoice-of-another-organization', TENANT, CONTACT, OTHER_ORGANIZATION);
+			await insertPayment('invoice-of-another-organization', TENANT, 'invoice-of-another-organization', null);
+			await insertInvoice('invoice-without-organization', TENANT, CONTACT, null);
+			await insertPayment('organization-unknown', TENANT, 'invoice-without-organization', null, null);
 
 			await new BackfillPaymentOrganizationContact1791000094300().up(queryRunner);
 
@@ -130,6 +153,8 @@ describe('BackfillPaymentOrganizationContact1791000094300', () => {
 			expect(await contactOf('no-invoice')).toBeNull();
 			expect(await contactOf('invoice-of-another-tenant')).toBeNull();
 			expect(await contactOf('invoice-missing')).toBeNull();
+			expect(await contactOf('invoice-of-another-organization')).toBeNull();
+			expect(await contactOf('organization-unknown')).toBeNull();
 		});
 
 		it('changes nothing when it runs again', async () => {

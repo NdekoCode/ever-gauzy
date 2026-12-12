@@ -10,12 +10,16 @@ const POSTGRES_STATEMENT = `
 	FROM "invoice" AS i
 	WHERE p."invoiceId" = i."id"
 		AND p."tenantId" = i."tenantId"
+		AND p."organizationId" = i."organizationId"
 		AND p."organizationContactId" IS NULL
 		AND i."toContactId" IS NOT NULL`;
 
 const MYSQL_STATEMENT = `
 	UPDATE \`payment\` AS p
-	INNER JOIN \`invoice\` AS i ON p.\`invoiceId\` = i.\`id\` AND p.\`tenantId\` = i.\`tenantId\`
+	INNER JOIN \`invoice\` AS i
+		ON p.\`invoiceId\` = i.\`id\`
+		AND p.\`tenantId\` = i.\`tenantId\`
+		AND p.\`organizationId\` = i.\`organizationId\`
 	SET p.\`organizationContactId\` = i.\`toContactId\`
 	WHERE p.\`organizationContactId\` IS NULL
 		AND i.\`toContactId\` IS NOT NULL`;
@@ -24,13 +28,16 @@ const SQLITE_STATEMENT = `
 	UPDATE "payment"
 	SET "organizationContactId" = (
 		SELECT i."toContactId" FROM "invoice" AS i
-		WHERE i."id" = "payment"."invoiceId" AND i."tenantId" = "payment"."tenantId"
+		WHERE i."id" = "payment"."invoiceId"
+			AND i."tenantId" = "payment"."tenantId"
+			AND i."organizationId" = "payment"."organizationId"
 	)
 	WHERE "organizationContactId" IS NULL
 		AND EXISTS (
 			SELECT 1 FROM "invoice" AS i
 			WHERE i."id" = "payment"."invoiceId"
 				AND i."tenantId" = "payment"."tenantId"
+				AND i."organizationId" = "payment"."organizationId"
 				AND i."toContactId" IS NOT NULL
 		)`;
 
@@ -45,8 +52,8 @@ const STATEMENTS: Record<Dialect, string> = {
  * record-payment dialog dropped it until the payment form was fixed, so older payments are left out of the contact
  * charts, which read payments by their own contact.
  *
- * Only a payment without a contact is written, and only from an invoice of the same tenant, so running it again
- * changes nothing. `down` changes nothing: a copied contact cannot be told from one the payment was recorded with.
+ * Only a payment without a contact is written, and only from an invoice of the same tenant and organization (a
+ * contact belongs to one organization), so running it again changes nothing. `down` changes nothing: a copied contact cannot be told from one the payment was recorded with.
  */
 export class BackfillPaymentOrganizationContact1791000094300 implements MigrationInterface {
 	name = 'BackfillPaymentOrganizationContact1791000094300';
@@ -56,9 +63,10 @@ export class BackfillPaymentOrganizationContact1791000094300 implements Migratio
 		const hasPaymentColumns = await hasColumns(queryRunner, 'payment', [
 			'invoiceId',
 			'tenantId',
+			'organizationId',
 			'organizationContactId'
 		]);
-		const hasInvoiceColumns = await hasColumns(queryRunner, 'invoice', ['tenantId', 'toContactId']);
+		const hasInvoiceColumns = await hasColumns(queryRunner, 'invoice', ['tenantId', 'organizationId', 'toContactId']);
 		if (!hasPaymentColumns || !hasInvoiceColumns) {
 			return;
 		}
